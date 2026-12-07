@@ -523,6 +523,136 @@ html, body {
     gap: 8px;
 }
 
+.nc-document-tabs {
+    display: flex;
+    flex: 0 0 38px;
+    align-items: stretch;
+    gap: 4px;
+    min-width: 0;
+    padding: 4px 12px 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    background: #111114;
+    border-bottom: 1px solid var(--border-color);
+    scrollbar-width: thin;
+    scrollbar-color: #3f3f46 transparent;
+}
+
+.nc-document-tab-group {
+    display: flex;
+    flex: 0 0 190px;
+    align-items: center;
+    gap: 2px;
+    min-width: 0;
+    max-width: 240px;
+    overflow: hidden;
+    color: #a1a1aa;
+    background: #18181c;
+    border: 1px solid #25252b;
+    border-bottom: 2px solid transparent;
+    border-radius: 6px 6px 0 0;
+    transition: color 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+}
+
+.nc-document-tab-group:hover {
+    color: #ffffff;
+    background: #222228;
+}
+
+.nc-document-tab-group.active {
+    color: #ffffff;
+    background: #202026;
+    border-color: #34343d;
+    border-bottom-color: var(--accent-red);
+}
+
+.nc-document-tab {
+    display: flex;
+    flex: 1 1 auto;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    padding: 0 10px 0 12px;
+    overflow: hidden;
+    color: inherit;
+    background: transparent;
+    border: 0;
+    font: inherit;
+    font-size: 12px;
+    text-align: left;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.nc-document-tab:hover {
+    color: #ffffff;
+}
+
+.nc-document-tab i {
+    flex: 0 0 auto;
+    color: #f87171;
+    font-size: 12px;
+}
+
+.nc-document-tab-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.nc-document-tab:focus-visible {
+    outline: 2px solid #ef4444;
+    outline-offset: -3px;
+}
+
+.nc-document-tab-dirty {
+    flex: 0 0 7px;
+    width: 7px;
+    height: 7px;
+    margin-left: auto;
+    background: #fbbf24;
+    border-radius: 50%;
+}
+
+.nc-document-tab-close {
+    display: flex;
+    flex: 0 0 26px;
+    align-items: center;
+    justify-content: center;
+    height: 26px;
+    padding: 0;
+    color: #a1a1aa;
+    background: transparent;
+    border: 0;
+    border-radius: 4px;
+    cursor: pointer;
+}
+
+.nc-document-tab-close:hover {
+    color: #ffffff;
+    background: rgba(255, 255, 255, 0.1);
+}
+
+.nc-document-tab-close:focus-visible {
+    outline: 2px solid #ef4444;
+    outline-offset: -2px;
+}
+
+.nc-empty-document-state {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    padding: 64px 24px;
+    color: var(--text-muted);
+    text-align: center;
+}
+
+.nc-empty-document-state > i {
+    color: #ef4444;
+    font-size: 36px;
+}
+
 .nc-btn-open {
     background: #202026;
     border: 1px solid var(--border-color);
@@ -609,6 +739,27 @@ html, body {
     display: flex;
     flex-direction: column;
     z-index: 40;
+}
+
+@media (max-width: 900px) {
+    .nc-document-tab-group {
+        flex-basis: 160px;
+    }
+
+    .nc-document-tabs {
+        padding-right: 8px;
+        padding-left: 8px;
+    }
+}
+
+@media (max-width: 560px) {
+    .nc-document-tab-group {
+        flex-basis: 140px;
+    }
+
+    .nc-document-tabs {
+        flex-basis: 36px;
+    }
 }
 
 .nc-ribbon-tabs-row {
@@ -849,6 +1000,32 @@ html, body {
     padding: 0 6px;
 }
 
+.nc-page-number-input {
+    width: 42px;
+    height: 24px;
+    box-sizing: border-box;
+    padding: 0 3px;
+    border: 1px solid #3f3f46;
+    border-radius: 4px;
+    background: #1c1c22;
+    color: #ffffff;
+    font: inherit;
+    font-size: 11.5px;
+    font-weight: 600;
+    text-align: center;
+}
+
+.nc-page-number-input:focus {
+    outline: none;
+    border-color: var(--accent-red);
+    box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.18);
+}
+
+.nc-page-number-input:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+}
+
 .nc-zoom-indicator-pill {
     font-size: 11.5px;
     font-weight: 600;
@@ -865,6 +1042,22 @@ html, body {
     flex-direction: column;
     align-items: center;
     padding: 24px 20px 80px 20px;
+    gap: 24px;
+}
+
+.nc-viewport-scroll.single-page-mode .nc-pdf-page-container:not(.active-page) {
+    display: none;
+}
+
+.nc-viewport-scroll.two-page-mode,
+.nc-viewport-scroll.book-view-mode {
+    align-items: stretch;
+}
+
+.nc-pdf-spread-row {
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
     gap: 24px;
 }
 

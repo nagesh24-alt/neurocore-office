@@ -16,12 +16,13 @@ const pdfState = {
     renderTasks: new Map(),
     pdfOperations: new Set(),
     loadGeneration: 0,
+    loadedDocumentFilename: null,
     numPages: 0,
     currentPage: 1,
     scale: 1.0,
     rotation: 0,
     pageRotations: {},
-    viewMode: "continuous", // "continuous" | "single"
+    viewMode: "continuous", // "continuous" | "single" | "two-page" | "book"
     activeTool: "select",   // "select" | "hand" | "edit-text" | "add-text" | "highlight" | "underline" | "strikethrough" | "draw" | "eraser" | "stickynote" | "stamp" | "shape-*"
     
     // Formatting & Drawing Properties
@@ -36,6 +37,10 @@ const pdfState = {
     
     // Annotations Map: pageNum -> Array of Annotation Objects
     annotations: {},
+    openDocumentTabs: [],
+    openDocuments: new Map(),
+    pendingCloseFilename: null,
+    closeSaveInProgress: false,
     
     // In-Place Text Editing State
     activeTextEditTarget: null,
@@ -53,6 +58,8 @@ const pdfState = {
 };
 
 let pdfCleanupPromise = null;
+let pendingScrollPage = null;
+let pendingScrollPageTimer = null;
 
 window.addEventListener("DOMContentLoaded", () => {
     initPdfEditor();
@@ -69,6 +76,9 @@ async function initPdfEditor() {
         titleEl.textContent = pdfState.filename;
     }
     document.title = `${pdfState.filename} — NeuroCore PDF Studio`;
+    pdfState.openDocumentTabs = [pdfState.filename];
+    pdfState.openDocuments.set(pdfState.filename, createPdfDocumentState());
+    renderDocumentTabs();
 
     // Keyboard Shortcuts
     setupKeyboardShortcuts();
@@ -83,25 +93,18 @@ async function initPdfEditor() {
     setupGlobalSelectionHandler();
 
     // Load PDF Document
-    await loadPdfDocument(pdfState.filename);
+    await loadPdfDocument(pdfState.filename, pdfState.openDocuments.get(pdfState.filename));
 }
 
 // ==========================================================================
 // 2. DOCUMENT LOADING & RENDERING (PDF.js)
 // ==========================================================================
 
-async function loadPdfDocument(filename) {
+async function loadPdfDocument(filename, documentState = null) {
     const loadGeneration = ++pdfState.loadGeneration;
     let loadingTask = null;
 
     try {
-        await cleanupPdfDocument();
-        if (loadGeneration !== pdfState.loadGeneration) return;
-
-        if (!window.pdfjsLib || typeof window.pdfjsLib.getDocument !== "function") {
-            throw new Error("PDF.js failed to load. Check your connection and reload the editor.");
-        }
-
         const container = document.getElementById("ncPagesContainer");
         if (container) {
             container.innerHTML = `
@@ -112,11 +115,16 @@ async function loadPdfDocument(filename) {
             `;
         }
 
+        await cleanupPdfDocument();
+        if (loadGeneration !== pdfState.loadGeneration) return;
+
+        if (!window.pdfjsLib || typeof window.pdfjsLib.getDocument !== "function") {
+            throw new Error("PDF.js failed to load. Check your connection and reload the editor.");
+        }
+
         const pdfUrl = `/pdf/${encodeURIComponent(filename)}`;
         loadingTask = window.pdfjsLib.getDocument({
-            url: pdfUrl,
-            cMapUrl: "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/cmaps/",
-            cMapPacked: true
+            url: pdfUrl
         });
         pdfState.loadingTask = loadingTask;
 
@@ -134,15 +142,42 @@ async function loadPdfDocument(filename) {
             pdfState.loadingTask = null;
         }
         pdfState.pdfDoc = pdfDoc;
+        pdfState.loadedDocumentFilename = filename;
         pdfState.numPages = pdfDoc.numPages;
-        pdfState.currentPage = 1;
+        if (documentState) {
+            pdfState.currentPage = Math.min(Math.max(documentState.currentPage || 1, 1), pdfState.numPages);
+            pdfState.scale = documentState.scale || 1;
+            pdfState.rotation = documentState.rotation || 0;
+            pdfState.pageRotations = { ...(documentState.pageRotations || {}) };
+            pdfState.viewMode = documentState.viewMode || "continuous";
+            pdfState.annotations = documentState.annotations
+                ? clonePdfAnnotations(documentState.annotations)
+                : {};
+            const metaEl = document.getElementById("ncDocMetaText");
+            if (metaEl) metaEl.textContent = documentState.metadata || "Loading document metadata…";
+        } else {
+            pdfState.currentPage = 1;
+            pdfState.scale = 1;
+            pdfState.rotation = 0;
+            pdfState.pageRotations = {};
+            pdfState.viewMode = "continuous";
+            pdfState.annotations = {};
+            const metaEl = document.getElementById("ncDocMetaText");
+            if (metaEl) metaEl.textContent = "Loading document metadata…";
+        }
 
         updatePageCounters();
+        updateZoomIndicator();
+        updateViewModeButtons();
         await loadBackendAnnotations(filename, loadGeneration);
         if (loadGeneration !== pdfState.loadGeneration) return;
+        if (documentState && documentState.annotations) {
+            pdfState.annotations = clonePdfAnnotations(documentState.annotations);
+        }
 
         await renderAllPages(loadGeneration);
         if (loadGeneration !== pdfState.loadGeneration) return;
+        scrollToPage(pdfState.currentPage);
 
         await renderThumbnails(loadGeneration);
         if (loadGeneration !== pdfState.loadGeneration) return;
@@ -150,6 +185,7 @@ async function loadPdfDocument(filename) {
         await loadDocumentMetadata(pdfDoc, loadGeneration);
         if (loadGeneration !== pdfState.loadGeneration) return;
 
+        if (pdfState.filename === filename) captureActivePdfDocumentState();
         showToast(`Opened "${filename}" (${pdfState.numPages} Pages)`, "success");
     } catch (err) {
         if (pdfState.loadingTask === loadingTask) {
@@ -171,6 +207,8 @@ async function loadPdfDocument(filename) {
                 </div>
             `;
         }
+        const metaEl = document.getElementById("ncDocMetaText");
+        if (metaEl) metaEl.textContent = "Unable to load PDF";
     }
 }
 
@@ -182,7 +220,10 @@ function cleanupPdfDocument() {
         const pdfDoc = pdfState.pdfDoc;
         pdfState.loadingTask = null;
         pdfState.pdfDoc = null;
+        pdfState.loadedDocumentFilename = null;
         pdfState.numPages = 0;
+        pdfState.currentPage = 1;
+        updatePageCounters();
 
         const renderTasks = Array.from(pdfState.renderTasks.values());
         for (const task of renderTasks) {
@@ -273,6 +314,59 @@ async function renderAllPages(loadGeneration = pdfState.loadGeneration) {
 
         attachPageInteractiveEvents(pageWrapper, pageNum);
         await renderSinglePageCanvas(pageNum, pdfDoc, loadGeneration);
+    }
+
+    arrangePagesForViewMode();
+}
+
+function getSpreadPages(pageCount = pdfState.numPages, mode = pdfState.viewMode) {
+    if (mode !== "two-page" && mode !== "book") return [];
+    const spreads = [];
+
+    if (mode === "book" && pageCount > 0) spreads.push([1]);
+    const firstPairedPage = mode === "book" ? 2 : 1;
+    for (let pageNum = firstPairedPage; pageNum <= pageCount; pageNum += 2) {
+        spreads.push(pageNum + 1 <= pageCount ? [pageNum, pageNum + 1] : [pageNum]);
+    }
+    return spreads;
+}
+
+function getSpreadStartPage(pageNum, mode = pdfState.viewMode) {
+    if (mode === "book") return pageNum <= 1 ? 1 : (pageNum % 2 === 0 ? pageNum : pageNum - 1);
+    if (mode === "two-page") return pageNum % 2 === 0 ? pageNum - 1 : pageNum;
+    return pageNum;
+}
+
+function arrangePagesForViewMode() {
+    const container = document.getElementById("ncPagesContainer");
+    const viewport = document.getElementById("ncViewportScroll");
+    if (viewport) {
+        viewport.classList.toggle("single-page-mode", pdfState.viewMode === "single");
+        viewport.classList.toggle("two-page-mode", pdfState.viewMode === "two-page");
+        viewport.classList.toggle("book-view-mode", pdfState.viewMode === "book");
+    }
+    if (!container || typeof container.querySelectorAll !== "function") return;
+
+    const pages = Array.from(container.querySelectorAll(".nc-pdf-page-container"));
+    if (!pages.length) return;
+
+    // Preserve every PDF.js page node and its canvas, text, SVG, and annotation layers.
+    pages.forEach(page => container.appendChild(page));
+    container.querySelectorAll(":scope > .nc-pdf-spread-row").forEach(row => row.remove());
+
+    if (pdfState.viewMode === "two-page" || pdfState.viewMode === "book") {
+        const pageByNumber = new Map(pages.map(page => [Number(page.dataset.pageNum), page]));
+        getSpreadPages(pages.length).forEach(spread => {
+            const row = document.createElement("div");
+            row.className = "nc-pdf-spread-row";
+            spread.forEach(pageNum => {
+                const page = pageByNumber.get(pageNum);
+                if (page) row.appendChild(page);
+            });
+            container.appendChild(row);
+        });
+    } else {
+        pages.forEach(page => container.appendChild(page));
     }
 }
 
@@ -982,6 +1076,7 @@ function eraseAnnotationAtPoint(pageNum, x, y) {
 
     if (idx >= 0) {
         list.splice(idx, 1);
+        markDocumentDirty();
         renderSinglePageCanvas(pageNum);
         showToast("Annotation erased", "info", 800);
     }
@@ -1220,11 +1315,17 @@ function saveAnnotation(pageNum, annoObj) {
     const idx = pdfState.annotations[pageNum].findIndex(a => a.id === annoObj.id);
     if (idx >= 0) pdfState.annotations[pageNum][idx] = annoObj;
     else pdfState.annotations[pageNum].push(annoObj);
+    markDocumentDirty();
 }
 
 function removeAnnotation(pageNum, annoId) {
     if (!pdfState.annotations[pageNum]) return;
-    pdfState.annotations[pageNum] = pdfState.annotations[pageNum].filter(a => a.id !== annoId);
+    const annotations = pdfState.annotations[pageNum];
+    const remainingAnnotations = annotations.filter(a => a.id !== annoId);
+    if (remainingAnnotations.length !== annotations.length) {
+        pdfState.annotations[pageNum] = remainingAnnotations;
+        markDocumentDirty();
+    }
     renderSinglePageCanvas(pageNum);
 }
 
@@ -1232,7 +1333,7 @@ function removeAnnotation(pageNum, annoId) {
 // 7. BAKING EDITS & ANNOTATIONS INTO PURE PDF BYTES (PDF-Lib)
 // ==========================================================================
 
-async function bakeAnnotationsIntoPdf() {
+async function bakeAnnotationsIntoPdf(snapshot) {
     if (!window.PDFLib) {
         throw new Error("PDF processing engine (pdf-lib) is initializing. Please retry in a moment.");
     }
@@ -1240,7 +1341,7 @@ async function bakeAnnotationsIntoPdf() {
     const { PDFDocument, rgb, StandardFonts } = window.PDFLib;
 
     // Fetch original PDF bytes
-    const pdfUrl = `/pdf/${encodeURIComponent(pdfState.filename)}`;
+    const pdfUrl = `/pdf/${encodeURIComponent(snapshot.filename)}`;
     let pdfDoc = null;
 
     try {
@@ -1260,7 +1361,7 @@ async function bakeAnnotationsIntoPdf() {
         pdfDoc = await PDFDocument.create();
         const fallbackPage = pdfDoc.addPage([595.28, 841.89]);
         const font = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
-        fallbackPage.drawText(pdfState.filename || "NeuroCore Document", {
+        fallbackPage.drawText(snapshot.filename || "NeuroCore Document", {
             x: 50,
             y: 790,
             size: 16,
@@ -1278,7 +1379,7 @@ async function bakeAnnotationsIntoPdf() {
     const totalPages = pdfDoc.getPageCount();
 
     for (let pNum = 1; pNum <= totalPages; pNum++) {
-        const pageAnnos = pdfState.annotations[pNum] || [];
+        const pageAnnos = snapshot.annotations[pNum] || [];
         if (pageAnnos.length === 0) continue;
 
         const page = pdfDoc.getPage(pNum - 1);
@@ -1419,13 +1520,25 @@ function bytesToBase64(bytes) {
     return btoa(binary);
 }
 
-async function savePdfWorkspace() {
+async function savePdfWorkspace(filename = pdfState.filename) {
     try {
+        const documentState = pdfState.openDocuments.get(filename);
+        const isActiveDocumentLoaded = filename === pdfState.filename
+            && (pdfState.loadedDocumentFilename === filename || !documentState);
+        const saveSnapshot = {
+            filename,
+            annotations: clonePdfAnnotations(
+                isActiveDocumentLoaded
+                    ? pdfState.annotations
+                    : documentState?.annotations || {}
+            )
+        };
+        const annotationRevision = documentState?.annotationRevision || 0;
         showToast("Baking text edits & annotations into PDF…", "info", 3500);
 
         let bakedBytes = null;
         try {
-            bakedBytes = await bakeAnnotationsIntoPdf();
+            bakedBytes = await bakeAnnotationsIntoPdf(saveSnapshot);
         } catch(e) {
             console.warn("In-browser PDF baking failed, fallback to metadata:", e);
         }
@@ -1439,8 +1552,8 @@ async function savePdfWorkspace() {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
-                originalFilename: pdfState.filename,
-                annotations: pdfState.annotations,
+                originalFilename: saveSnapshot.filename,
+                annotations: saveSnapshot.annotations,
                 pdfBase64: pdfBase64
             })
         });
@@ -1450,8 +1563,8 @@ async function savePdfWorkspace() {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
-                    originalFilename: pdfState.filename,
-                    annotations: pdfState.annotations,
+                    originalFilename: saveSnapshot.filename,
+                    annotations: saveSnapshot.annotations,
                     pdfBase64: pdfBase64
                 })
             });
@@ -1459,24 +1572,36 @@ async function savePdfWorkspace() {
 
         const data = await res.json().catch(() => ({ success: res.ok, message: res.ok ? "Saved successfully" : "Save failed" }));
         if (data && data.success) {
+            const savedDocumentState = pdfState.openDocuments.get(saveSnapshot.filename);
+            if (savedDocumentState && savedDocumentState.annotationRevision === annotationRevision) {
+                savedDocumentState.isDirty = false;
+                renderDocumentTabs();
+            }
             showToast("Document saved with all edits and annotations!", "success");
+            return true;
         } else {
             showToast(data.message || "Failed to save", "error");
+            return false;
         }
     } catch(e) {
         showToast("Error saving: " + e.message, "error");
+        return false;
     }
 }
 
 async function downloadBakedPdf() {
     try {
+        const saveSnapshot = {
+            filename: pdfState.filename,
+            annotations: clonePdfAnnotations(pdfState.annotations)
+        };
         showToast("Generating finalized PDF with baked annotations…", "info", 2500);
-        const bakedBytes = await bakeAnnotationsIntoPdf();
+        const bakedBytes = await bakeAnnotationsIntoPdf(saveSnapshot);
         const blob = new Blob([bakedBytes], { type: "application/pdf" });
         const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
         a.href = url;
-        const clean = pdfState.filename.replace(/\.pdf$/i, "");
+        const clean = saveSnapshot.filename.replace(/\.pdf$/i, "");
         a.download = `${clean}_edited.pdf`;
         document.body.appendChild(a);
         a.click();
@@ -1626,7 +1751,7 @@ function loadWorkspaceRecentFiles() {
         if (!listEl || files.length === 0) return;
 
         listEl.innerHTML = files.slice(0, 6).map(f => `
-            <div class="nc-recent-item ${f.name === pdfState.filename ? "active" : ""}" onclick="switchDocumentFile('${escapeHtml(f.name)}')">
+            <div class="nc-recent-item ${f.name === pdfState.filename ? "active" : ""}" data-filename="${escapeHtml(f.name)}" onclick="switchDocumentFile('${escapeHtml(f.name)}')">
                 <i class="fas fa-file-pdf"></i> <span>${escapeHtml(f.name)}</span>
             </div>
         `).join("");
@@ -1634,8 +1759,291 @@ function loadWorkspaceRecentFiles() {
 }
 
 function switchDocumentFile(filename) {
-    if (filename === pdfState.filename) return;
-    window.location.search = `?file=${encodeURIComponent(filename)}`;
+    if (!filename || filename === pdfState.filename && (pdfState.pdfDoc || pdfState.loadingTask)) return;
+    if (pdfState.activeTextEditTarget) {
+        showToast("Apply or cancel the active text edit before switching documents.", "warning");
+        return;
+    }
+
+    captureActivePdfDocumentState();
+
+    if (!pdfState.openDocuments.has(filename)) {
+        pdfState.openDocuments.set(filename, createPdfDocumentState());
+        pdfState.openDocumentTabs.push(filename);
+    }
+
+    pdfState.filename = filename;
+    const documentState = pdfState.openDocuments.get(filename);
+    pdfState.annotations = documentState.annotations
+        ? clonePdfAnnotations(documentState.annotations)
+        : {};
+    const titleEl = document.getElementById("ncDocTitleText");
+    if (titleEl) titleEl.textContent = filename;
+    document.title = `${filename} — NeuroCore PDF Studio`;
+    const metaEl = document.getElementById("ncDocMetaText");
+    if (metaEl) metaEl.textContent = pdfState.openDocuments.get(filename).metadata || "Loading document metadata…";
+
+    updateDocumentUrl(filename);
+    renderDocumentTabs();
+    updateRecentFileSelection();
+    closeFilePickerModal();
+
+    return loadPdfDocument(filename, pdfState.openDocuments.get(filename));
+}
+
+function createPdfDocumentState() {
+    return {
+        currentPage: 1,
+        scale: 1,
+        rotation: 0,
+        pageRotations: {},
+        viewMode: "continuous",
+        annotations: null,
+        metadata: "",
+        isDirty: false,
+        annotationRevision: 0
+    };
+}
+
+function clonePdfAnnotations(annotations) {
+    return JSON.parse(JSON.stringify(annotations));
+}
+
+function captureActivePdfDocumentState() {
+    if (!pdfState.filename) return;
+
+    const documentState = pdfState.openDocuments.get(pdfState.filename) || createPdfDocumentState();
+    if (pdfState.loadedDocumentFilename === pdfState.filename && pdfState.pdfDoc) {
+        documentState.currentPage = pdfState.currentPage;
+        documentState.scale = pdfState.scale;
+        documentState.rotation = pdfState.rotation;
+        documentState.pageRotations = { ...pdfState.pageRotations };
+        documentState.viewMode = pdfState.viewMode;
+        documentState.annotations = clonePdfAnnotations(pdfState.annotations);
+        const metaEl = document.getElementById("ncDocMetaText");
+        if (metaEl) documentState.metadata = metaEl.textContent;
+    }
+    pdfState.openDocuments.set(pdfState.filename, documentState);
+}
+
+function markDocumentDirty(filename = pdfState.filename) {
+    if (!filename) return;
+
+    const documentState = pdfState.openDocuments.get(filename) || createPdfDocumentState();
+    documentState.isDirty = true;
+    documentState.annotationRevision++;
+    pdfState.openDocuments.set(filename, documentState);
+    renderDocumentTabs();
+}
+
+function updateDocumentUrl(filename) {
+    const url = new URL(window.location.href);
+    url.searchParams.delete("filename");
+    url.searchParams.set("file", filename);
+    window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
+}
+
+function renderDocumentTabs() {
+    const tabStrip = document.getElementById("ncDocumentTabs");
+    if (!tabStrip) return;
+
+    tabStrip.innerHTML = "";
+    pdfState.openDocumentTabs.forEach(filename => {
+        const documentState = pdfState.openDocuments.get(filename);
+        const isDirty = Boolean(documentState?.isDirty);
+        const tabGroup = document.createElement("div");
+        tabGroup.className = `nc-document-tab-group${filename === pdfState.filename ? " active" : ""}`;
+        tabGroup.setAttribute("role", "presentation");
+
+        const tab = document.createElement("button");
+        tab.type = "button";
+        tab.className = "nc-document-tab";
+        tab.setAttribute("role", "tab");
+        tab.setAttribute("aria-selected", String(filename === pdfState.filename));
+        tab.setAttribute("aria-label", `${filename}${isDirty ? ", unsaved changes" : ""}`);
+        tab.title = `${filename}${isDirty ? " — Unsaved changes" : ""}`;
+        tab.onclick = () => switchDocumentFile(filename);
+
+        const icon = document.createElement("i");
+        icon.className = "fas fa-file-pdf";
+        icon.setAttribute("aria-hidden", "true");
+
+        const label = document.createElement("span");
+        label.className = "nc-document-tab-label";
+        label.textContent = filename;
+
+        const dirtyIndicator = document.createElement("span");
+        dirtyIndicator.className = "nc-document-tab-dirty";
+        dirtyIndicator.setAttribute("aria-hidden", "true");
+        dirtyIndicator.style.display = isDirty ? "" : "none";
+
+        const closeButton = document.createElement("button");
+        closeButton.type = "button";
+        closeButton.className = "nc-document-tab-close";
+        closeButton.setAttribute("aria-label", `Close ${filename}`);
+        closeButton.title = `Close ${filename}`;
+        closeButton.onclick = event => {
+            event.stopPropagation();
+            closeDocumentTab(filename);
+        };
+        const closeIcon = document.createElement("i");
+        closeIcon.className = "fas fa-times";
+        closeIcon.setAttribute("aria-hidden", "true");
+
+        tab.appendChild(icon);
+        tab.appendChild(label);
+        tab.appendChild(dirtyIndicator);
+        closeButton.appendChild(closeIcon);
+        tabGroup.appendChild(tab);
+        tabGroup.appendChild(closeButton);
+        tabStrip.appendChild(tabGroup);
+    });
+}
+
+function showUnsavedDocumentCloseModal(filename) {
+    pdfState.pendingCloseFilename = filename;
+    const filenameEl = document.getElementById("ncUnsavedCloseFilename");
+    if (filenameEl) filenameEl.textContent = filename;
+    const modal = document.getElementById("ncUnsavedCloseModal");
+    if (modal) modal.style.display = "flex";
+}
+
+function hideUnsavedDocumentCloseModal() {
+    const modal = document.getElementById("ncUnsavedCloseModal");
+    if (modal) modal.style.display = "none";
+    pdfState.pendingCloseFilename = null;
+}
+
+function cancelDocumentClose() {
+    if (pdfState.closeSaveInProgress) return false;
+    hideUnsavedDocumentCloseModal();
+    return true;
+}
+
+function closeDocumentTab(filename) {
+    if (!filename || !pdfState.openDocuments.has(filename)) return false;
+    if (filename === pdfState.filename && pdfState.activeTextEditTarget) {
+        showToast("Apply or cancel the active text edit before closing this document.", "warning");
+        return false;
+    }
+
+    const documentState = pdfState.openDocuments.get(filename);
+    if (documentState.isDirty) {
+        showUnsavedDocumentCloseModal(filename);
+        return false;
+    }
+
+    return finalizeCloseDocumentTab(filename);
+}
+
+function discardAndCloseDocumentTab() {
+    if (pdfState.closeSaveInProgress) return false;
+    const filename = pdfState.pendingCloseFilename;
+    if (!filename) return false;
+
+    hideUnsavedDocumentCloseModal();
+    return finalizeCloseDocumentTab(filename);
+}
+
+async function saveAndCloseDocumentTab() {
+    const filename = pdfState.pendingCloseFilename;
+    if (!filename || pdfState.closeSaveInProgress) return false;
+
+    pdfState.closeSaveInProgress = true;
+    const actionButtons = [
+        document.getElementById("ncUnsavedCloseCancelButton"),
+        document.getElementById("ncUnsavedCloseDiscardButton"),
+        document.getElementById("ncUnsavedCloseSaveButton")
+    ].filter(Boolean);
+    actionButtons.forEach(button => {
+        button.disabled = true;
+    });
+    try {
+        const saved = await savePdfWorkspace(filename);
+        if (!saved) return false;
+
+        const documentState = pdfState.openDocuments.get(filename);
+        if (documentState?.isDirty) {
+            showToast("New edits were made while saving. Save again before closing.", "warning");
+            return false;
+        }
+
+        hideUnsavedDocumentCloseModal();
+        return await finalizeCloseDocumentTab(filename);
+    } finally {
+        pdfState.closeSaveInProgress = false;
+        actionButtons.forEach(button => {
+            button.disabled = false;
+        });
+    }
+}
+
+async function finalizeCloseDocumentTab(filename) {
+    const tabIndex = pdfState.openDocumentTabs.indexOf(filename);
+    if (tabIndex < 0 || !pdfState.openDocuments.has(filename)) return false;
+
+    const wasActive = filename === pdfState.filename;
+    const remainingTabs = pdfState.openDocumentTabs.filter(tabFilename => tabFilename !== filename);
+    pdfState.openDocumentTabs = remainingTabs;
+    pdfState.openDocuments.delete(filename);
+
+    if (!wasActive) {
+        renderDocumentTabs();
+        return true;
+    }
+
+    pdfState.filename = null;
+    if (remainingTabs.length > 0) {
+        const nextFilename = remainingTabs[Math.min(tabIndex, remainingTabs.length - 1)];
+        await switchDocumentFile(nextFilename);
+        return true;
+    }
+
+    pdfState.loadGeneration++;
+    try {
+        await cleanupPdfDocument();
+    } catch (error) {
+        console.error("Failed to clean up the closed PDF document:", error);
+        showToast("Document closed, but PDF resources could not be fully released.", "warning");
+    }
+    pdfState.annotations = {};
+    pdfState.pageRotations = {};
+    pdfState.activeTextEditTarget = null;
+    pdfState.activeSelectionData = null;
+    renderDocumentTabs();
+    updateRecentFileSelection();
+
+    const titleEl = document.getElementById("ncDocTitleText");
+    if (titleEl) titleEl.textContent = "No document open";
+    const metaEl = document.getElementById("ncDocMetaText");
+    if (metaEl) metaEl.textContent = "Open a PDF to get started.";
+    document.title = "NeuroCore PDF Studio";
+
+    const url = new URL(window.location.href);
+    url.searchParams.delete("file");
+    url.searchParams.delete("filename");
+    window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
+
+    const container = document.getElementById("ncPagesContainer");
+    if (container) {
+        container.innerHTML = `
+            <div class="nc-empty-document-state">
+                <i class="fas fa-file-pdf" aria-hidden="true"></i>
+                <p>No PDF document is open.</p>
+                <button type="button" class="nc-btn-open" onclick="openFilePickerModal()">
+                    <i class="fas fa-folder-open" aria-hidden="true"></i> Open a PDF
+                </button>
+            </div>
+        `;
+    }
+    return true;
+}
+
+function updateRecentFileSelection() {
+    document.querySelectorAll(".nc-recent-item").forEach(item => {
+        const filename = item.dataset.filename || item.getAttribute("data-filename");
+        item.classList.toggle("active", filename === pdfState.filename);
+    });
 }
 
 // ==========================================================================
@@ -1652,9 +2060,13 @@ function zoomOut() {
 
 function setZoom(newScale) {
     pdfState.scale = newScale;
-    const pill = document.getElementById("ncCanvasZoomPill");
-    if (pill) pill.textContent = `${Math.round(newScale * 100)}%`;
+    updateZoomIndicator();
     renderAllPages();
+}
+
+function updateZoomIndicator() {
+    const pill = document.getElementById("ncCanvasZoomPill");
+    if (pill) pill.textContent = `${Math.round(pdfState.scale * 100)}%`;
 }
 
 function fitToWidth() {
@@ -1698,11 +2110,29 @@ function fitToPage() {
 }
 
 function prevPage() {
-    if (pdfState.currentPage > 1) scrollToPage(pdfState.currentPage - 1);
+    if (pdfState.viewMode === "two-page") {
+        const start = getSpreadStartPage(pdfState.currentPage, "two-page");
+        if (start > 1) scrollToPage(start - 2);
+    } else if (pdfState.viewMode === "book") {
+        const start = getSpreadStartPage(pdfState.currentPage, "book");
+        if (start === 2) scrollToPage(1);
+        else if (start > 2) scrollToPage(start - 2);
+    } else if (pdfState.currentPage > 1) {
+        scrollToPage(pdfState.currentPage - 1);
+    }
 }
 
 function nextPage() {
-    if (pdfState.currentPage < pdfState.numPages) scrollToPage(pdfState.currentPage + 1);
+    if (pdfState.viewMode === "two-page") {
+        const start = getSpreadStartPage(pdfState.currentPage, "two-page");
+        if (start + 2 <= pdfState.numPages) scrollToPage(start + 2);
+    } else if (pdfState.viewMode === "book") {
+        const start = getSpreadStartPage(pdfState.currentPage, "book");
+        const nextStart = start === 1 ? 2 : start + 2;
+        if (nextStart <= pdfState.numPages) scrollToPage(nextStart);
+    } else if (pdfState.currentPage < pdfState.numPages) {
+        scrollToPage(pdfState.currentPage + 1);
+    }
 }
 
 function scrollToPage(pageNum) {
@@ -1712,23 +2142,82 @@ function scrollToPage(pageNum) {
 
     const targetWrapper = document.getElementById(`pdf-page-wrapper-${pageNum}`);
     if (targetWrapper) {
+        pendingScrollPage = pageNum;
+        if (pendingScrollPageTimer) clearTimeout(pendingScrollPageTimer);
+        pendingScrollPageTimer = setTimeout(() => {
+            pendingScrollPage = null;
+            pendingScrollPageTimer = null;
+            handleViewportScroll();
+        }, 2000);
         targetWrapper.scrollIntoView({ behavior: "smooth", block: "start" });
     }
+}
+
+function handlePageInputKeydown(event) {
+    if (event.key !== "Enter") return;
+
+    event.preventDefault();
+    const pageInput = document.getElementById("ncCanvasPageInput");
+    if (!pageInput) return;
+
+    const pageNum = pageInput.valueAsNumber;
+    if (!Number.isInteger(pageNum) || pageNum < 1 || pageNum > pdfState.numPages) {
+        const message = pdfState.numPages > 0
+            ? `Enter a page number between 1 and ${pdfState.numPages}.`
+            : "Open a PDF before navigating to a page.";
+        pageInput.setCustomValidity(message);
+        pageInput.reportValidity();
+        return;
+    }
+
+    pageInput.setCustomValidity("");
+    scrollToPage(pageNum);
 }
 
 function handleViewportScroll() {
     const wrappers = document.querySelectorAll(".nc-pdf-page-container");
     let currentInView = 1;
     let minDistance = Infinity;
+    let nearestWrapper = null;
 
     wrappers.forEach(w => {
+        if (w.offsetParent === null) return;
         const rect = w.getBoundingClientRect();
         const dist = Math.abs(rect.top - 100);
         if (dist < minDistance) {
             minDistance = dist;
             currentInView = parseInt(w.dataset.pageNum, 10);
+            nearestWrapper = w;
         }
     });
+
+    let resolvedPendingPage = false;
+    if (nearestWrapper && pendingScrollPage !== null) {
+        const targetWrapper = document.getElementById(`pdf-page-wrapper-${pendingScrollPage}`);
+        const reachedTargetPage = targetWrapper === nearestWrapper;
+        const reachedTargetSpread = (pdfState.viewMode === "two-page" || pdfState.viewMode === "book")
+            && targetWrapper?.closest(".nc-pdf-spread-row") === nearestWrapper.closest(".nc-pdf-spread-row");
+        if (!reachedTargetPage && !reachedTargetSpread) return;
+
+        currentInView = pendingScrollPage;
+        resolvedPendingPage = true;
+        pendingScrollPage = null;
+        if (pendingScrollPageTimer) clearTimeout(pendingScrollPageTimer);
+        pendingScrollPageTimer = null;
+    }
+
+    if (nearestWrapper && (pdfState.viewMode === "two-page" || pdfState.viewMode === "book")) {
+        const spreadRow = nearestWrapper.closest(".nc-pdf-spread-row");
+        if (spreadRow) {
+            if (!resolvedPendingPage) {
+                const spreadPages = Array.from(spreadRow.querySelectorAll(".nc-pdf-page-container"));
+                const currentPageIsInSpread = spreadPages.some(page => Number(page.dataset.pageNum) === pdfState.currentPage);
+                currentInView = currentPageIsInSpread
+                    ? pdfState.currentPage
+                    : parseInt(spreadPages[0]?.dataset.pageNum || currentInView, 10);
+            }
+        }
+    }
 
     if (currentInView !== pdfState.currentPage) {
         pdfState.currentPage = currentInView;
@@ -1738,8 +2227,15 @@ function handleViewportScroll() {
 }
 
 function updatePageCounters() {
-    const pill = document.getElementById("ncCanvasPagePill");
-    if (pill) pill.textContent = `${pdfState.currentPage} / ${pdfState.numPages}`;
+    const pageInput = document.getElementById("ncCanvasPageInput");
+    const totalPages = document.getElementById("ncCanvasTotalPages");
+    if (pageInput) {
+        pageInput.value = String(pdfState.currentPage);
+        pageInput.max = String(Math.max(pdfState.numPages, 1));
+        pageInput.disabled = pdfState.numPages < 1;
+        pageInput.setCustomValidity("");
+    }
+    if (totalPages) totalPages.textContent = pdfState.numPages || "—";
 }
 
 function rotateDocument(degreesDelta) {
@@ -1750,12 +2246,33 @@ function rotateDocument(degreesDelta) {
 }
 
 function setViewMode(mode) {
+    if (!["single", "continuous", "two-page", "book"].includes(mode)) {
+        console.error(`Unsupported PDF view mode: ${mode}`);
+        return;
+    }
+
+    const previousMode = pdfState.viewMode;
     pdfState.viewMode = mode;
-    const btnSingle = document.getElementById("btnViewSingle");
-    const btnCont = document.getElementById("btnViewContinuous");
-    if (btnSingle) btnSingle.classList.toggle("active", mode === "single");
-    if (btnCont) btnCont.classList.toggle("active", mode === "continuous");
-    showToast(`View Mode: ${mode === "single" ? "Single Page" : "Continuous Scroll"}`, "info");
+    arrangePagesForViewMode();
+
+    updateViewModeButtons();
+
+    if (previousMode !== mode) scrollToPage(pdfState.currentPage);
+    const labels = { single: "Single Page", continuous: "Continuous Scroll", "two-page": "Two-Page", book: "Book View" };
+    showToast(`View Mode: ${labels[mode]}`, "info");
+}
+
+function updateViewModeButtons() {
+    const buttons = {
+        single: "btnViewSingle",
+        continuous: "btnViewContinuous",
+        "two-page": "btnViewTwoPage",
+        book: "btnViewBook"
+    };
+    Object.entries(buttons).forEach(([buttonMode, id]) => {
+        const button = document.getElementById(id);
+        if (button) button.classList.toggle("active", pdfState.viewMode === buttonMode);
+    });
 }
 
 function toggleFullscreen() {
@@ -2019,10 +2536,14 @@ async function executeSaveAs() {
     if (!newName) return;
 
     try {
+        const saveSnapshot = {
+            filename: pdfState.filename,
+            annotations: clonePdfAnnotations(pdfState.annotations)
+        };
         showToast(`Baking and saving copy as "${newName}"…`, "info", 3000);
         let bakedBytes = null;
         try {
-            bakedBytes = await bakeAnnotationsIntoPdf();
+            bakedBytes = await bakeAnnotationsIntoPdf(saveSnapshot);
         } catch(e) {}
 
         let pdfBase64 = null;
@@ -2034,10 +2555,10 @@ async function executeSaveAs() {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
-                originalFilename: pdfState.filename,
+                originalFilename: saveSnapshot.filename,
                 newFilename: newName,
                 saveAsCopy: true,
-                annotations: pdfState.annotations,
+                annotations: saveSnapshot.annotations,
                 pdfBase64: pdfBase64
             })
         });
@@ -2045,9 +2566,7 @@ async function executeSaveAs() {
         if (data.success) {
             closeSaveAsModal();
             showToast(`Saved copy as "${data.filename}"`, "success");
-            setTimeout(() => {
-                window.location.search = `?file=${encodeURIComponent(data.filename)}`;
-            }, 500);
+            await switchDocumentFile(data.filename);
         }
     } catch(e) {
         showToast("Error: " + e.message, "error");

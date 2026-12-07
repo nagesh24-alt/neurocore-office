@@ -12,7 +12,7 @@
         href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&family=Space+Grotesk:wght@500;700&display=swap"
         rel="stylesheet">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
-    <link rel="stylesheet" href="style.css?v=20261028b">
+    <link rel="stylesheet" href="style.css?v=20261205c">
     <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.min.js"></script>
 
     <!-- Critical Inlined Styles for User Profile, Tiers (Free, Pro, Max) & Topbar Storage -->
@@ -1723,7 +1723,8 @@
                                             </div>
                                         </div>
                                     </div>
-                                    <button class="btn-view-all" onclick="filterByNavType('all')">View all</button>
+                                    <button class="btn-view-all" type="button" onclick="filterByNavType('all')"
+                                        title="Show the complete document list">View all</button>
                                 </div>
                             </div>
 
@@ -1741,11 +1742,11 @@
                                         <tr>
                                             <th class="th-select">
                                                 <input type="checkbox" id="headerSelectAll" title="Select all"
+                                                    aria-label="Select all displayed documents"
                                                     onchange="toggleSelectAllFromHeader(this)">
                                             </th>
                                             <th class="th-star"></th>
                                             <th class="th-name">Name</th>
-                                            <th class="th-type">Type</th>
                                             <th class="th-modified">Modified</th>
                                             <th class="th-size">Size</th>
                                             <th class="th-actions"></th>
@@ -1756,6 +1757,9 @@
                                     </tbody>
                                 </table>
                             </div>
+                            <p id="recentDocumentsSummary" class="recent-documents-summary" aria-live="polite">
+                                Showing up to 7 most recently modified matching documents. View all opens the complete list.
+                            </p>
                         </div>
 
                         <!-- Right Column: Quick Access (8 Tiles) -->

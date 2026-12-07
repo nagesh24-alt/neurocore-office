@@ -14,10 +14,10 @@
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     
     <!-- PDF.js Library -->
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.min.js"></script>
+    <script src="/vendor/pdf.min.js"></script>
     <script>
         if (window.pdfjsLib) {
-            window.pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.worker.min.js";
+            window.pdfjsLib.GlobalWorkerOptions.workerSrc = "/vendor/pdf.worker.min.js";
         }
     </script>
     
@@ -199,6 +199,8 @@
                     </div>
                 </div>
 
+                <div class="nc-document-tabs" id="ncDocumentTabs" role="tablist" aria-label="Open PDF documents"></div>
+
                 <!-- Ribbon Toolbar Bar -->
                 <div class="nc-ribbon-bar">
                     <div class="nc-ribbon-tabs-row">
@@ -323,13 +325,18 @@
                         <div class="nc-canvas-top-bar">
                             <div class="nc-canvas-bar-group">
                                 <button type="button" class="nc-c-btn" id="btnViewSingle" onclick="setViewMode('single')" title="Single Page View"><i class="far fa-file"></i></button>
+                                <button type="button" class="nc-c-btn" id="btnViewTwoPage" onclick="setViewMode('two-page')" title="Two-Page View"><i class="fas fa-book-open"></i></button>
+                                <button type="button" class="nc-c-btn" id="btnViewBook" onclick="setViewMode('book')" title="Book View"><i class="fas fa-book"></i></button>
                                 <button type="button" class="nc-c-btn active" id="btnViewContinuous" onclick="setViewMode('continuous')" title="Continuous Scroll View"><i class="fas fa-scroll"></i></button>
                             </div>
 
-                            <div class="nc-canvas-bar-group" style="margin-left: 10px;">
+                            <div class="nc-canvas-bar-group" style="margin-left: 10px;" role="group" aria-label="Document navigation">
                                 <button type="button" class="nc-c-btn" onclick="toggleFindBar()" title="Find in Document"><i class="fas fa-search"></i></button>
                                 <button type="button" class="nc-c-btn" onclick="prevPage()" title="Previous Page"><i class="fas fa-chevron-left"></i></button>
-                                <span class="nc-page-indicator-pill" id="ncCanvasPagePill">1 / 24</span>
+                                <label class="nc-page-indicator-pill" for="ncCanvasPageInput">Page</label>
+                                <input class="nc-page-number-input" id="ncCanvasPageInput" type="number" min="1" max="1" step="1" value="1" aria-label="Page number" title="Enter a page number and press Enter to jump" disabled onkeydown="handlePageInputKeydown(event)" oninput="this.setCustomValidity('')">
+                                <span class="nc-page-indicator-pill">of</span>
+                                <span class="nc-page-indicator-pill" id="ncCanvasTotalPages">—</span>
                                 <button type="button" class="nc-c-btn" onclick="nextPage()" title="Next Page"><i class="fas fa-chevron-right"></i></button>
                             </div>
 
@@ -540,7 +547,7 @@
         </div>
     </div>
 
-    <!-- Modals (Signature, Save As, File Picker, Protect) -->
+    <!-- Modals (Signature, Save As, Unsaved Close, File Picker, Protect) -->
     <div class="pdf-modal-overlay" id="pdfSignatureModal" style="display: none;">
         <div class="pdf-modal-card">
             <div class="pdf-modal-header">
@@ -574,6 +581,28 @@
             <div class="pdf-modal-footer">
                 <button type="button" class="nc-btn-open" onclick="closeSaveAsModal()">Cancel</button>
                 <button type="button" class="nc-btn-save" onclick="executeSaveAs()"><i class="fas fa-save"></i> Save Copy</button>
+            </div>
+        </div>
+    </div>
+
+    <div class="pdf-modal-overlay" id="ncUnsavedCloseModal" style="display: none;">
+        <div class="pdf-modal-card" role="dialog" aria-modal="true" aria-labelledby="ncUnsavedCloseTitle">
+            <div class="pdf-modal-header">
+                <h3 id="ncUnsavedCloseTitle" style="color:#fff; font-size:15px; font-weight:700;">
+                    <i class="fas fa-triangle-exclamation" style="color: #fbbf24;"></i> Unsaved Changes
+                </h3>
+            </div>
+            <div class="pdf-modal-body">
+                <p style="margin: 0; color: var(--text-secondary); font-size: 13px;">
+                    <span id="ncUnsavedCloseFilename"></span> has unsaved annotations. Save before closing?
+                </p>
+            </div>
+            <div class="pdf-modal-footer">
+                <button type="button" class="nc-btn-open" id="ncUnsavedCloseCancelButton" onclick="cancelDocumentClose()">Cancel</button>
+                <button type="button" class="nc-btn-open" id="ncUnsavedCloseDiscardButton" onclick="discardAndCloseDocumentTab()">Discard</button>
+                <button type="button" class="nc-btn-save" id="ncUnsavedCloseSaveButton" onclick="saveAndCloseDocumentTab()">
+                    <i class="fas fa-save"></i> Save
+                </button>
             </div>
         </div>
     </div>

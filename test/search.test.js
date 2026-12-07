@@ -167,7 +167,7 @@ test("global search dispatches to all views using the unchanged master list and 
 test("dashboard, PDF, and DOCX renderers all apply the shared search logic", () => {
     assert.match(
         source,
-        /const renderFiles = filterDocumentsBySearch\(files, globalDocumentSearchQuery\)/
+        /function getDashboardDocumentList\(files\)\s*\{\s*let matchingList = filterDocumentsBySearch\(files, globalDocumentSearchQuery\)/
     );
     assert.match(
         source,

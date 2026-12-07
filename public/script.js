@@ -278,6 +278,22 @@ function buildActionMenu(file) {
     return actions.join("");
 }
 
+function closeActionMenus() {
+    document.querySelectorAll(".action-menu").forEach(menu => {
+        menu.style.display = "none";
+    });
+    document.querySelectorAll(".action-menu-btn").forEach(button => {
+        button.setAttribute("aria-expanded", "false");
+    });
+}
+
+function toggleActionMenu(button, menu) {
+    const shouldOpen = menu.style.display !== "block";
+    closeActionMenus();
+    menu.style.display = shouldOpen ? "block" : "none";
+    button.setAttribute("aria-expanded", String(shouldOpen));
+}
+
 // Favorite stars state in localStorage
 let starredDocuments = JSON.parse(localStorage.getItem("starredDocuments") || "[]");
 
@@ -291,26 +307,27 @@ function toggleStarDocument(filename, btnElement) {
         btnElement.classList.add("starred");
         btnElement.innerHTML = '<i class="fas fa-star"></i>';
     }
+    const isStarred = starredDocuments.includes(filename);
+    const label = `${isStarred ? "Unstar" : "Star"} ${filename}`;
+    btnElement.setAttribute("aria-label", label);
+    btnElement.setAttribute("aria-pressed", String(isStarred));
+    btnElement.title = label;
     localStorage.setItem("starredDocuments", JSON.stringify(starredDocuments));
 }
 
-function getFileTypeIconBadge(file) {
-    const ext = (file.name.split('.').pop() || '').toLowerCase();
-    
-    if (ext === 'pdf') {
-        return `<div class="doc-icon-badge pdf-badge"><span class="badge-tag">PDF</span></div>`;
-    } else if (ext === 'docx' || ext === 'doc') {
-        return `<div class="doc-icon-badge docx-badge"><span class="badge-letter">W</span></div>`;
-    } else if (ext === 'xlsx' || ext === 'xls') {
-        return `<div class="doc-icon-badge xlsx-badge"><span class="badge-letter">X</span></div>`;
-    } else if (ext === 'pptx' || ext === 'ppt') {
-        return `<div class="doc-icon-badge pptx-badge"><span class="badge-letter">P</span></div>`;
-    } else if (ext === 'xml' || ext === 'json' || ext === 'csv') {
-        return `<div class="doc-icon-badge code-badge"><span class="badge-letter">&lt;&gt;</span></div>`;
-    } else if (['png', 'jpg', 'jpeg', 'webp'].includes(ext)) {
-        return `<div class="doc-icon-badge img-badge"><i class="fas fa-image"></i></div>`;
-    }
-    return `<div class="doc-icon-badge default-badge"><i class="fas fa-file-alt"></i></div>`;
+function getDocumentTypeBadge(file) {
+    const nameParts = String(file.name || "").split(".");
+    const extension = (nameParts.length > 1 ? nameParts.pop() : "FILE").toUpperCase();
+    const type = extension.toLowerCase();
+    let style = "other";
+
+    if (type === "pdf") style = "pdf";
+    else if (["doc", "docx"].includes(type)) style = "docx";
+    else if (["xls", "xlsx", "csv"].includes(type)) style = "xlsx";
+    else if (["ppt", "pptx"].includes(type)) style = "pptx";
+    else if (["xml", "json"].includes(type)) style = "xml";
+
+    return `<span class="doc-type-badge doc-type-${style}" aria-label="${escapeHtml(extension)} file">${escapeHtml(extension)}</span>`;
 }
 
 function getFormattedModifiedDate(dateStr) {
@@ -331,6 +348,21 @@ function getFormattedModifiedDate(dateStr) {
     const formattedHours = hours.toString().padStart(2, '0');
 
     return `${day} ${month} ${year}, ${formattedHours}:${minutes} ${ampm}`;
+}
+
+function getCompactModifiedDate(dateStr) {
+    if (!dateStr) return "—";
+    const date = new Date(dateStr);
+    if (isNaN(date.getTime())) return dateStr;
+
+    const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const hours = date.getHours().toString().padStart(2, "0");
+    const minutes = date.getMinutes().toString().padStart(2, "0");
+    const year = date.getFullYear() === new Date().getFullYear()
+        ? ""
+        : ` ${String(date.getFullYear()).slice(-2)}`;
+
+    return `${date.getDate()} ${monthNames[date.getMonth()]}${year} ${hours}:${minutes}`;
 }
 
 function toggleSelectAllFromHeader(headerCheckbox) {
@@ -361,10 +393,62 @@ let dashboardFilterState = {
     endDate: ""
 };
 
-function displayDashboard(files) {
-    // Renderer must never modify the master document collection.
-    const renderFiles = filterDocumentsBySearch(files, globalDocumentSearchQuery);
+const DASHBOARD_RECENT_DOCUMENT_LIMIT = 7;
+let dashboardShowAllDocuments = false;
 
+function getDashboardDocumentList(files) {
+    let matchingList = filterDocumentsBySearch(files, globalDocumentSearchQuery);
+
+    if (dashboardFilterState.selectedTags) {
+        const targetTag = dashboardFilterState.selectedTags.toLowerCase().trim();
+        matchingList = matchingList.filter(f => (f.tags || []).some(t => t.toLowerCase().trim() === targetTag));
+    }
+
+    if (dashboardFilterState.selectedUser) {
+        const targetUser = dashboardFilterState.selectedUser.toLowerCase().trim();
+        matchingList = matchingList.filter(f => (f.addedBy || "").toLowerCase().trim() === targetUser);
+    }
+
+    if (dashboardFilterState.selectedDateRange) {
+        matchingList = matchingList.filter(f => checkDateRangeMatch(f.modified, dashboardFilterState.selectedDateRange, dashboardFilterState.startDate, dashboardFilterState.endDate));
+    }
+
+    if (dashboardFilterState.selectedSize) {
+        matchingList = matchingList.filter(f => checkFileSizeMatch(f.size, dashboardFilterState.selectedSize));
+    }
+
+    if (dashboardFilterState.selectedSecurity === "encrypted") {
+        matchingList = matchingList.filter(f => Boolean(f.isProtected));
+    } else if (dashboardFilterState.selectedSecurity === "unencrypted") {
+        matchingList = matchingList.filter(f => !f.isProtected);
+    }
+
+    const modifiedTime = file => {
+        const timestamp = new Date(file.modified || 0).getTime();
+        return Number.isFinite(timestamp) ? timestamp : 0;
+    };
+    matchingList.sort((a, b) => modifiedTime(b) - modifiedTime(a));
+
+    return {
+        matchingList,
+        visibleList: dashboardShowAllDocuments
+            ? matchingList
+            : matchingList.slice(0, DASHBOARD_RECENT_DOCUMENT_LIMIT)
+    };
+}
+
+function updateRecentDocumentsSummary(visibleCount, matchingCount, showAll = dashboardShowAllDocuments) {
+    const summary = document.getElementById("recentDocumentsSummary");
+    if (!summary) return;
+
+    if (showAll) {
+        summary.textContent = `Showing all ${matchingCount} matching document${matchingCount === 1 ? "" : "s"}.`;
+    } else {
+        summary.textContent = `Showing ${visibleCount} of ${matchingCount} most recently modified matching document${matchingCount === 1 ? "" : "s"}. View all opens the complete list.`;
+    }
+}
+
+function displayDashboard(files) {
     // Statistics always represent the complete document collection.
     updateCategoryStats(currentDashboardFiles);
 
@@ -373,52 +457,26 @@ function displayDashboard(files) {
 
     body.innerHTML = "";
 
-    // Apply dashboard filters to the supplied view only.
-    let displayList = [...renderFiles];
-
-    if (dashboardFilterState.selectedTags) {
-        const targetTag = dashboardFilterState.selectedTags.toLowerCase().trim();
-        displayList = displayList.filter(f => (f.tags || []).some(t => t.toLowerCase().trim() === targetTag));
-    }
-
-    if (dashboardFilterState.selectedUser) {
-        const targetUser = dashboardFilterState.selectedUser.toLowerCase().trim();
-        displayList = displayList.filter(f => (f.addedBy || "").toLowerCase().trim() === targetUser);
-    }
-
-    if (dashboardFilterState.selectedDateRange) {
-        displayList = displayList.filter(f => checkDateRangeMatch(f.modified, dashboardFilterState.selectedDateRange, dashboardFilterState.startDate, dashboardFilterState.endDate));
-    }
-
-    if (dashboardFilterState.selectedSize) {
-        displayList = displayList.filter(f => checkFileSizeMatch(f.size, dashboardFilterState.selectedSize));
-    }
-
-    if (dashboardFilterState.selectedSecurity) {
-        if (dashboardFilterState.selectedSecurity === 'encrypted') {
-            displayList = displayList.filter(f => Boolean(f.isProtected));
-        } else if (dashboardFilterState.selectedSecurity === 'unencrypted') {
-            displayList = displayList.filter(f => !f.isProtected);
-        }
-    }
+    const { matchingList, visibleList } = getDashboardDocumentList(files);
 
     // Render active filter chips for dashboard
     renderDashboardActiveFilterChips();
+    updateRecentDocumentsSummary(visibleList.length, matchingList.length);
 
-    if (displayList.length === 0) {
-        body.innerHTML = "<tr><td colspan='7' style='text-align: center; color: var(--text-muted); padding: 36px 20px; font-size: 14px;'>No documents match the selected filters.</td></tr>";
+    if (visibleList.length === 0) {
+        body.innerHTML = "<tr><td colspan='6' style='text-align: center; color: var(--text-muted); padding: 36px 20px; font-size: 14px;'>No documents match the selected filters.</td></tr>";
         updateSelectionHeader();
         return;
     }
 
     updateSelectionHeader();
 
-    displayList.forEach(file => {
-        const ext = (file.name.split('.').pop() || 'FILE').toUpperCase();
+    visibleList.forEach((file, index) => {
         const isStarred = starredDocuments.includes(file.name);
-        const iconBadge = getFileTypeIconBadge(file);
+        const typeBadge = getDocumentTypeBadge(file);
         const formattedDate = getFormattedModifiedDate(file.modified);
         const formattedSize = formatFileSize(file.size);
+        const actionMenuId = `recent-document-actions-${index}`;
 
         // Display sanitized clean file name (strip leading timestamp if present for display, keep full name on title and data)
         const cleanName = file.name.replace(/^\d{10,14}-/, "");
@@ -428,23 +486,24 @@ function displayDashboard(files) {
 
         row.innerHTML = `
             <td class="col-select">
-                <input type="checkbox" class="doc-select-checkbox" data-filename="${file.name.replace(/&/g, "&amp;").replace(/"/g, "&quot;")}" ${selectedFiles.includes(file.name) ? "checked" : ""}>
+                <input type="checkbox" class="doc-select-checkbox" data-filename="${file.name.replace(/&/g, "&amp;").replace(/"/g, "&quot;")}" aria-label="Select ${escapeHtml(file.name)}" ${selectedFiles.includes(file.name) ? "checked" : ""}>
             </td>
             <td class="col-star">
-                <button type="button" class="star-btn ${isStarred ? "starred" : ""}" title="Star document" onclick="event.stopPropagation(); toggleStarDocument('${file.name.replace(/'/g, "\\'")}', this)">
+                <button type="button" class="star-btn ${isStarred ? "starred" : ""}" title="${isStarred ? "Unstar" : "Star"} ${escapeHtml(file.name)}" aria-label="${isStarred ? "Unstar" : "Star"} ${escapeHtml(file.name)}" aria-pressed="${isStarred}" onclick="event.stopPropagation(); toggleStarDocument('${file.name.replace(/'/g, "\\'")}', this)">
                     <i class="${isStarred ? "fas" : "far"} fa-star"></i>
                 </button>
             </td>
             <td class="col-name">
                 <div class="doc-title-cell">
-                    ${iconBadge}
                     <a href="javascript:void(0)" class="doc-filename-link" title="${file.name.replace(/"/g, '&quot;')}">
                         ${cleanName}
                     </a>
+                    ${typeBadge}
+                    <span class="doc-mobile-meta" role="group" aria-label="Modified ${escapeHtml(formattedDate)}; file size ${escapeHtml(formattedSize)}" title="${escapeHtml(`${formattedDate} · ${formattedSize}`)}">
+                        <span class="doc-mobile-date">${escapeHtml(getCompactModifiedDate(file.modified))}</span>
+                        <span class="doc-mobile-size">${escapeHtml(formattedSize)}</span>
+                    </span>
                 </div>
-            </td>
-            <td class="col-type">
-                <span class="type-pill-text">${ext}</span>
             </td>
             <td class="col-modified">
                 <span class="date-text">${formattedDate}</span>
@@ -453,10 +512,10 @@ function displayDashboard(files) {
                 <span class="size-text">${formattedSize}</span>
             </td>
             <td class="col-actions action-cell">
-                <button class="action-menu-btn" title="More options" onclick="event.stopPropagation();">
+                <button type="button" class="action-menu-btn" title="Actions for ${escapeHtml(file.name)}" aria-label="Actions for ${escapeHtml(file.name)}" aria-haspopup="true" aria-expanded="false" aria-controls="${actionMenuId}" onclick="event.stopPropagation();">
                     <i class="fas fa-ellipsis-v"></i>
                 </button>
-                <div class="action-menu">
+                <div class="action-menu" id="${actionMenuId}">
                     ${buildActionMenu(file)}
                 </div>
             </td>
@@ -494,9 +553,7 @@ function displayDashboard(files) {
         if (menuButton && menu) {
             menuButton.onclick = (e) => {
                 e.stopPropagation();
-                const wasOpen = menu.style.display === "block";
-                document.querySelectorAll(".action-menu").forEach(m => m.style.display = "none");
-                menu.style.display = wasOpen ? "none" : "block";
+                toggleActionMenu(menuButton, menu);
             };
         }
 
@@ -570,23 +627,20 @@ function filterByNavType(type) {
     if (activeNav) activeNav.classList.add("active");
 
     if (type === "recent") {
-        // Sort current documents by modified date descending
-        const sorted = [...currentDashboardFiles].sort((a, b) => {
-            const dateA = new Date(a.modified || 0).getTime();
-            const dateB = new Date(b.modified || 0).getTime();
-            return dateB - dateA;
-        });
-        displayDashboard(sorted);
+        dashboardShowAllDocuments = false;
+        displayDashboard(currentDashboardFiles);
         return;
     }
 
     if (type === "starred") {
+        dashboardShowAllDocuments = true;
         const starred = currentDashboardFiles.filter(f => starredDocuments.includes(f.name));
         displayDashboard(starred);
         return;
     }
 
     if (type === "all") {
+        dashboardShowAllDocuments = true;
         displayDashboard(currentDashboardFiles);
         return;
     }
@@ -597,9 +651,11 @@ function filterByNavType(type) {
 
 function filterByCategory(type) {
     if (!type || type === 'all') {
+        dashboardShowAllDocuments = true;
         displayDashboard(currentDashboardFiles);
         return;
     }
+    dashboardShowAllDocuments = true;
     const filtered = currentDashboardFiles.filter(f => {
         const ext = (f.name.split('.').pop() || '').toLowerCase();
         if (type === 'pdf') return ext === 'pdf';
@@ -613,46 +669,50 @@ function filterByCategory(type) {
     const body = document.getElementById("pdfTableBody");
     if (!body) return;
     body.innerHTML = "";
+    updateRecentDocumentsSummary(filtered.length, filtered.length, true);
     if (filtered.length === 0) {
-        body.innerHTML = `<tr><td colspan='7' style='text-align: center; color: var(--text-muted); padding: 36px 20px; font-size: 14px;'>No ${type.toUpperCase()} files found.</td></tr>`;
+        body.innerHTML = `<tr><td colspan='6' style='text-align: center; color: var(--text-muted); padding: 36px 20px; font-size: 14px;'>No ${type.toUpperCase()} files found.</td></tr>`;
         return;
     }
 
-    filtered.forEach(file => {
-        const ext = (file.name.split('.').pop() || 'FILE').toUpperCase();
+    filtered.forEach((file, index) => {
         const isStarred = starredDocuments.includes(file.name);
-        const iconBadge = getFileTypeIconBadge(file);
+        const typeBadge = getDocumentTypeBadge(file);
         const formattedDate = getFormattedModifiedDate(file.modified);
         const formattedSize = formatFileSize(file.size);
         const cleanName = file.name.replace(/^\d{10,14}-/, "");
+        const actionMenuId = `category-document-actions-${index}`;
 
         const row = document.createElement("tr");
         row.className = "modern-doc-row";
         row.innerHTML = `
             <td class="col-select">
-                <input type="checkbox" class="doc-select-checkbox" data-filename="${file.name.replace(/&/g, "&amp;").replace(/"/g, "&quot;")}">
+                <input type="checkbox" class="doc-select-checkbox" data-filename="${file.name.replace(/&/g, "&amp;").replace(/"/g, "&quot;")}" aria-label="Select ${escapeHtml(file.name)}">
             </td>
             <td class="col-star">
-                <button type="button" class="star-btn ${isStarred ? "starred" : ""}" onclick="event.stopPropagation(); toggleStarDocument('${file.name.replace(/'/g, "\\'")}', this)">
+                <button type="button" class="star-btn ${isStarred ? "starred" : ""}" title="${isStarred ? "Unstar" : "Star"} ${escapeHtml(file.name)}" aria-label="${isStarred ? "Unstar" : "Star"} ${escapeHtml(file.name)}" aria-pressed="${isStarred}" onclick="event.stopPropagation(); toggleStarDocument('${file.name.replace(/'/g, "\\'")}', this)">
                     <i class="${isStarred ? "fas" : "far"} fa-star"></i>
                 </button>
             </td>
             <td class="col-name">
                 <div class="doc-title-cell">
-                    ${iconBadge}
                     <a href="javascript:void(0)" class="doc-filename-link" title="${file.name.replace(/"/g, '&quot;')}">
                         ${cleanName}
                     </a>
+                    ${typeBadge}
+                    <span class="doc-mobile-meta" role="group" aria-label="Modified ${escapeHtml(formattedDate)}; file size ${escapeHtml(formattedSize)}" title="${escapeHtml(`${formattedDate} · ${formattedSize}`)}">
+                        <span class="doc-mobile-date">${escapeHtml(getCompactModifiedDate(file.modified))}</span>
+                        <span class="doc-mobile-size">${escapeHtml(formattedSize)}</span>
+                    </span>
                 </div>
             </td>
-            <td class="col-type"><span class="type-pill-text">${ext}</span></td>
             <td class="col-modified"><span class="date-text">${formattedDate}</span></td>
             <td class="col-size"><span class="size-text">${formattedSize}</span></td>
             <td class="col-actions action-cell">
-                <button class="action-menu-btn" title="More options" onclick="event.stopPropagation();">
+                <button type="button" class="action-menu-btn" title="Actions for ${escapeHtml(file.name)}" aria-label="Actions for ${escapeHtml(file.name)}" aria-haspopup="true" aria-expanded="false" aria-controls="${actionMenuId}" onclick="event.stopPropagation();">
                     <i class="fas fa-ellipsis-v"></i>
                 </button>
-                <div class="action-menu">${buildActionMenu(file)}</div>
+                <div class="action-menu" id="${actionMenuId}">${buildActionMenu(file)}</div>
             </td>
         `;
 
@@ -669,9 +729,7 @@ function filterByCategory(type) {
         if (menuButton && menu) {
             menuButton.onclick = (e) => {
                 e.stopPropagation();
-                const wasOpen = menu.style.display === "block";
-                document.querySelectorAll(".action-menu").forEach(m => m.style.display = "none");
-                menu.style.display = wasOpen ? "none" : "block";
+                toggleActionMenu(menuButton, menu);
             };
         }
         body.appendChild(row);
@@ -2551,7 +2609,7 @@ function filterDocuments() {
     const rows = document.querySelectorAll("#pdfTableBody tr");
 
     rows.forEach(row => {
-        if (row.cells.length === 1 && row.cells[0].colSpan === 10) {
+        if (row.cells.length === 1 && row.cells[0].colSpan > 1) {
             return;
         }
 
@@ -2709,7 +2767,7 @@ document.addEventListener("click", (e) => {
 
     // Close action menus if clicking outside any action cell
     if (!e.target.closest(".action-cell")) {
-        document.querySelectorAll(".action-menu").forEach(m => m.style.display = "none");
+        closeActionMenus();
     }
 });
 
@@ -2723,6 +2781,7 @@ document.addEventListener("keydown", (e) => {
             search.select();
         }
     } else if (e.key === "Escape") {
+        closeActionMenus();
         closeProtectModal();
         closeRenameModal();
         closeMoveModal();
@@ -2730,7 +2789,6 @@ document.addEventListener("keydown", (e) => {
         closeTagManager();
         closeTagsModal();
         closeSelectMenu();
-        document.querySelectorAll(".action-menu").forEach(m => m.style.display = "none");
     }
 });
 
@@ -9704,6 +9762,11 @@ function toggleSidebarCollapse() {
     const sidebar = document.getElementById("appSidebar") || document.querySelector(".app-sidebar");
     const icon = document.getElementById("sidebarCollapseIcon");
     if (!sidebar) return;
+    if (window.innerWidth <= 900) {
+        sidebar.classList.add("collapsed");
+        if (icon) icon.className = "fas fa-chevron-right";
+        return;
+    }
     const isCurrentlyCollapsed = sidebar.classList.contains("collapsed");
     const nextCollapsed = !isCurrentlyCollapsed;
 
@@ -9717,13 +9780,16 @@ function toggleSidebarCollapse() {
 function initSidebarState() {
     const sidebar = document.getElementById("appSidebar") || document.querySelector(".app-sidebar");
     const icon = document.getElementById("sidebarCollapseIcon");
-    const isCollapsed = localStorage.getItem("sidebarCollapsed") === "true";
-    if (sidebar && isCollapsed) {
-        sidebar.classList.add("collapsed");
-        if (icon) {
-            icon.className = "fas fa-chevron-right";
-        }
-    }
+    if (!sidebar) return;
+
+    const syncSidebar = () => {
+        const isCollapsed = window.innerWidth <= 900 || localStorage.getItem("sidebarCollapsed") === "true";
+        sidebar.classList.toggle("collapsed", isCollapsed);
+        if (icon) icon.className = isCollapsed ? "fas fa-chevron-right" : "fas fa-angle-double-left";
+    };
+
+    syncSidebar();
+    window.addEventListener("resize", syncSidebar);
 }
 
 window.onload = () => {

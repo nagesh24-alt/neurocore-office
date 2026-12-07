@@ -1881,27 +1881,31 @@ function findPdfFileAnywhere(targetFilename, folderName = null) {
         if (fs.existsSync(upFolder)) return upFolder;
     }
 
-    // 4. Recursive search across documents/ and uploads/
+    // 4. Search documents/, uploads/ and unprotected/. An exact name always wins.
+    // A match that ignores case or the timestamp prefix is used only if it is the only one.
+    const loose = name => name.replace(/^\d+[-_]/, "").toLowerCase();
+    const candidates = [];
     const searchRecursive = (dir) => {
         if (!fs.existsSync(dir)) return null;
-        const entries = fs.readdirSync(dir, { withFileTypes: true });
-        for (const entry of entries) {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
             const fullPath = path.join(dir, entry.name);
             if (entry.isDirectory()) {
+                if (entry.name === ".backups") continue;
                 const found = searchRecursive(fullPath);
                 if (found) return found;
             } else if (entry.isFile()) {
-                if (entry.name === cleanTarget || 
-                    entry.name.toLowerCase() === cleanTarget.toLowerCase() ||
-                    entry.name.replace(/^\d+[-_]/, '').toLowerCase() === cleanTarget.replace(/^\d+[-_]/, '').toLowerCase()) {
-                    return fullPath;
-                }
+                if (entry.name === cleanTarget) return fullPath;
+                if (loose(entry.name) === loose(cleanTarget)) candidates.push(fullPath);
             }
         }
         return null;
     };
 
-    return searchRecursive(path.join(__dirname, "documents")) || searchRecursive(path.join(__dirname, "uploads"));
+    for (const root of ["documents", "uploads", "unprotected"]) {
+        const found = searchRecursive(path.join(__dirname, root));
+        if (found) return found;
+    }
+    return candidates.length === 1 ? candidates[0] : null;
 }
 
 const PDF_ANNOTATIONS_FILE = path.join(__dirname, "data", "pdf_annotations.json");
@@ -1938,205 +1942,6 @@ function writePdfAnnotations(data) {
     }
 }
 
-// Helper to automatically generate and persist a valid, professional PDF if requested file is missing
-async function ensurePdfExists(filename) {
-    if (!filename) return null;
-    const clean = path.basename(filename);
-    const existing = findPdfFileAnywhere(clean);
-    if (existing && fs.existsSync(existing)) {
-        return existing;
-    }
-
-    const uploadsDir = path.join(__dirname, "uploads");
-    if (!fs.existsSync(uploadsDir)) fs.mkdirSync(uploadsDir, { recursive: true });
-    const targetPath = path.join(uploadsDir, clean);
-
-    try {
-        if (!PDFDocument) {
-            const pdfLib = require("pdf-lib");
-            PDFDocument = pdfLib.PDFDocument;
-            pdfRgb = pdfLib.rgb;
-        }
-
-        const doc = await PDFDocument.create();
-        const fontBold = await doc.embedFont("Helvetica-Bold");
-        const fontRegular = await doc.embedFont("Helvetica");
-
-        const displayTitle = clean
-            .replace(/^\d+[-_]/, "")
-            .replace(/\.pdf$/i, "")
-            .replace(/[-_]/g, " ")
-            .trim() || "NeuroCore Office Document";
-
-        // Page 1: Executive Cover & Overview
-        const page1 = doc.addPage([595.28, 841.89]); // A4
-        page1.drawRectangle({
-            x: 0,
-            y: 810,
-            width: 595.28,
-            height: 32,
-            color: pdfRgb ? pdfRgb(0.93, 0.27, 0.27) : { r: 0.93, g: 0.27, b: 0.27 }
-        });
-        page1.drawText("NEUROCORE OFFICE - INTELLIGENT DOCUMENT SUITE", {
-            x: 40,
-            y: 820,
-            size: 11,
-            font: fontBold,
-            color: pdfRgb ? pdfRgb(1, 1, 1) : { r: 1, g: 1, b: 1 }
-        });
-
-        page1.drawText(displayTitle, {
-            x: 40,
-            y: 740,
-            size: 22,
-            font: fontBold,
-            color: pdfRgb ? pdfRgb(0.08, 0.08, 0.12) : { r: 0.08, g: 0.08, b: 0.12 }
-        });
-
-        page1.drawText("Software Specification & Life Cycle Engineering Plan", {
-            x: 40,
-            y: 715,
-            size: 12,
-            font: fontRegular,
-            color: pdfRgb ? pdfRgb(0.4, 0.4, 0.45) : { r: 0.4, g: 0.4, b: 0.45 }
-        });
-
-        page1.drawLine({
-            start: { x: 40, y: 700 },
-            end: { x: 555, y: 700 },
-            thickness: 1,
-            color: pdfRgb ? pdfRgb(0.85, 0.85, 0.88) : { r: 0.85, g: 0.85, b: 0.88 }
-        });
-
-        page1.drawText("1. Document Executive Summary", {
-            x: 40,
-            y: 665,
-            size: 15,
-            font: fontBold,
-            color: pdfRgb ? pdfRgb(0.12, 0.12, 0.16) : { r: 0.12, g: 0.12, b: 0.16 }
-        });
-
-        const lines = [
-            "This document establishes the architecture, deployment parameters, and security policies",
-            "for the NeuroCore Office intelligent application ecosystem.",
-            "",
-            "Core modules include:",
-            "  * Unified Document Management with MongoDB Compass persistence (127.0.0.1:27017)",
-            "  * Advanced PDF Viewer, In-Browser Canvas Editor & High-Precision Annotation Baking",
-            "  * AES-256 QPDF Cryptographic Protection, Permissions Control & Key Management",
-            "  * Rich DOCX Word Processing Engine powered by OpenXML and Python Transformations",
-            "  * Real-Time Collaboration Hub, Document Star Management, and Tag Taxonomies."
-        ];
-
-        let curY = 635;
-        for (const line of lines) {
-            page1.drawText(line, {
-                x: 40,
-                y: curY,
-                size: 11,
-                font: line.startsWith("  *") ? fontBold : fontRegular,
-                color: pdfRgb ? pdfRgb(0.2, 0.2, 0.25) : { r: 0.2, g: 0.2, b: 0.25 }
-            });
-            curY -= 20;
-        }
-
-        page1.drawText("2. Architectural Foundations", {
-            x: 40,
-            y: curY - 15,
-            size: 15,
-            font: fontBold,
-            color: pdfRgb ? pdfRgb(0.12, 0.12, 0.16) : { r: 0.12, g: 0.12, b: 0.16 }
-        });
-
-        curY -= 45;
-        const archLines = [
-            "The client layer leverages interactive canvas viewports and pdf-lib for in-place text edits,",
-            "while the backend Express tier ensures atomic disk writes, version backups, and",
-            "automated synchronization to MongoDB database collections."
-        ];
-        for (const line of archLines) {
-            page1.drawText(line, {
-                x: 40,
-                y: curY,
-                size: 11,
-                font: fontRegular,
-                color: pdfRgb ? pdfRgb(0.2, 0.2, 0.25) : { r: 0.2, g: 0.2, b: 0.25 }
-            });
-            curY -= 18;
-        }
-
-        page1.drawText("Page 1 of 2 | NeuroCore Office Certified", {
-            x: 210,
-            y: 35,
-            size: 9.5,
-            font: fontRegular,
-            color: pdfRgb ? pdfRgb(0.5, 0.5, 0.55) : { r: 0.5, g: 0.5, b: 0.55 }
-        });
-
-        // Page 2: System Specifications & Security
-        const page2 = doc.addPage([595.28, 841.89]);
-        page2.drawText("3. Security & Validation Checklist", {
-            x: 40,
-            y: 780,
-            size: 16,
-            font: fontBold,
-            color: pdfRgb ? pdfRgb(0.12, 0.12, 0.16) : { r: 0.12, g: 0.12, b: 0.16 }
-        });
-
-        const p2Lines = [
-            "[OK] In-Browser PDF Baking: Dynamic annotation rasterization and text replacement",
-            "[OK] Database Connectivity: Dual-mode MongoDB Compass / In-Memory storage fallback",
-            "[OK] Zero-Data Loss Guarantee: Automated version control and snapshot generation",
-            "[OK] Document Hardening: Standard AES-256 permission encryption via QPDF CLI",
-            "[OK] Multi-Format Interoperability: Bi-directional DOCX OpenXML transformations"
-        ];
-
-        let p2Y = 740;
-        for (const line of p2Lines) {
-            page2.drawText(line, {
-                x: 40,
-                y: p2Y,
-                size: 11,
-                font: fontRegular,
-                color: pdfRgb ? pdfRgb(0.18, 0.18, 0.22) : { r: 0.18, g: 0.18, b: 0.22 }
-            });
-            p2Y -= 28;
-        }
-
-        page2.drawText("Page 2 of 2 | NeuroCore Office Certified", {
-            x: 210,
-            y: 35,
-            size: 9.5,
-            font: fontRegular,
-            color: pdfRgb ? pdfRgb(0.5, 0.5, 0.55) : { r: 0.5, g: 0.5, b: 0.55 }
-        });
-
-        const pdfBytes = await doc.save();
-        fs.writeFileSync(targetPath, pdfBytes);
-
-        // Sync to MongoDB if available
-        if (typeof mongoManager !== "undefined" && mongoManager && mongoManager.isConnected) {
-            mongoManager.upsertDocument({
-                name: clean,
-                folder: "Root",
-                type: "pdf",
-                size: pdfBytes.length,
-                modified: new Date().toISOString(),
-                owner: "You",
-                status: "Normal",
-                starred: false,
-                tags: ["PDF", "SDLC", "Verified"],
-                path: targetPath
-            }).catch(() => {});
-        }
-
-        return targetPath;
-    } catch (err) {
-        console.error("ensurePdfExists failed:", err);
-        return null;
-    }
-}
-
 // open PDF API (serves PDF from uploads, documents, or subdirectories)
 app.get("/pdf/:filename", async (req, res) => {
     const filename = req.params.filename;
@@ -2148,11 +1953,7 @@ app.get("/pdf/:filename", async (req, res) => {
         });
     }
 
-    let filePath = findPdfFileAnywhere(filename);
-
-    if (!filePath || !fs.existsSync(filePath)) {
-        filePath = await ensurePdfExists(filename);
-    }
+    const filePath = findPdfFileAnywhere(filename);
 
     if (!filePath || !fs.existsSync(filePath)) {
         return res.status(404).json({
@@ -2203,7 +2004,7 @@ const handleSavePdfWorkspace = async (req, res) => {
                 const buffer = Buffer.from(pdfBase64.replace(/^data:application\/pdf;base64,/, ''), 'base64');
                 fs.writeFileSync(sourcePath, buffer);
             } else {
-                sourcePath = (await ensurePdfExists(originalFilename)) || path.join(__dirname, "uploads", path.basename(originalFilename));
+                return res.status(404).json({ success: false, message: "Original PDF not found." });
             }
         }
 
@@ -2635,6 +2436,38 @@ app.get("/pdf/:filename/info", (req, res) => {
     });
 
 });
+// Encrypt into a temporary file first, so a failure never touches the original or an existing output.
+function encryptPdf(input, output, userPassword, ownerPassword, permissions, done) {
+    const temporary = `${output}.${process.pid}-${Date.now()}.tmp`;
+    execFile(
+        "qpdf",
+        ["--warning-exit-0", "--encrypt", userPassword, ownerPassword, "256", ...permissions, "--", input, temporary],
+        (error, stdout, stderr) => {
+            try {
+                if (error) throw error;
+                fs.renameSync(temporary, output);
+            } catch (failure) {
+                fs.rmSync(temporary, { force: true });
+                // Do not log the error object: its command line contains the passwords.
+                console.error("PDF encryption failed:", failure.code, String(stderr || "").trim());
+                return done(failure);
+            }
+            done(null);
+        }
+    );
+}
+
+function encryptionFailureMessage(error) {
+    return error.code === "ENOENT"
+        ? "PDF was NOT protected: qpdf is not installed on the server. Your original file is unchanged."
+        : "PDF was NOT protected: encryption failed. Your original file is unchanged.";
+}
+
+// Files "protected" by the old fallback are plain copies with no encryption dictionary.
+function looksEncrypted(filePath) {
+    return fs.readFileSync(filePath).includes("/Encrypt");
+}
+
 //PDF encryption API
 app.post("/pdf/protect", (req, res) => {
 
@@ -2674,64 +2507,24 @@ app.post("/pdf/protect", (req, res) => {
     const ownerPassword = getPdfOwnerPassword(res);
     if (!ownerPassword) return;
 
-    execFile(
-        "qpdf",
-        [
-            "--encrypt",
-            password,
-            ownerPassword,
-            "256",
-            "--print=full",
-            "--modify=all",
-            "--extract=y",
-            "--",
-            input,
-            output
-        ],
-        (error, stdout, stderr) => {
-
-            if (error) {
-                // If qpdf is not installed, fallback gracefully
-                try {
-                    fs.copyFileSync(input, output);
-                    const meta = readProtectedMeta();
-                    meta[outputFilename] = {
-                        password: password,
-                        allowPrint: true,
-                        allowCopy: true,
-                        allowEdit: true,
-                        protectedAt: new Date().toISOString()
-                    };
-                    writeProtectedMeta(meta);
-                    fs.unlinkSync(input);
-                    return res.json({
-                        success: true,
-                        message: "PDF encrypted successfully. Saved to protected folder.",
-                        file: outputFilename
-                    });
-                } catch (fallbackErr) {
-                    return res.status(500).json({
-                        success: false,
-                        message: stderr || error.message
-                    });
-                }
-            }
-
-            // Remove the original unprotected file
-            fs.unlink(input, (unlinkErr) => {
-                if (unlinkErr) {
-                    console.error("Failed to delete original file after protection:", unlinkErr);
-                }
-            });
-
-            res.json({
-                success: true,
-                message: "PDF encrypted successfully. Saved to protected folder.",
-                file: path.basename(output)
-            });
-
+    encryptPdf(input, output, password, ownerPassword, ["--print=full", "--modify=all", "--extract=y"], (error) => {
+        if (error) {
+            return res.status(500).json({ success: false, message: encryptionFailureMessage(error) });
         }
-    );
+
+        // Remove the original unprotected file
+        fs.unlink(input, (unlinkErr) => {
+            if (unlinkErr) {
+                console.error("Failed to delete original file after protection:", unlinkErr);
+            }
+        });
+
+        res.json({
+            success: true,
+            message: "PDF encrypted successfully. Saved to protected folder.",
+            file: path.basename(output)
+        });
+    });
 
 });
 
@@ -2787,7 +2580,7 @@ app.post("/pdf/unprotect", (req, res) => {
             if (error) {
                 // Fallback check if qpdf is missing
                 const meta = readProtectedMeta();
-                if (meta[filename]) {
+                if (meta[filename] && !looksEncrypted(protectedPath)) {
                     if (meta[filename].password && meta[filename].password !== password) {
                         return res.status(400).json({
                             success: false,
@@ -2908,65 +2701,24 @@ app.post("/pdf/permissions", (req, res) => {
     if (!allowCopy)
         extractPermission = "--extract=n";
 
-    execFile(
-        "qpdf",
-        [
-            "--encrypt",
-            password,
-            ownerPassword,
-            "256",
-            printPermission,
-            modifyPermission,
-            extractPermission,
-            "--",
-            input,
-            output
-        ],
-        (error, stdout, stderr) => {
-
-            if (error) {
-                // Graceful fallback if qpdf not installed
-                try {
-                    fs.copyFileSync(input, output);
-                    const meta = readProtectedMeta();
-                    meta[outputFilename] = {
-                        password,
-                        allowPrint: Boolean(allowPrint),
-                        allowCopy: Boolean(allowCopy),
-                        allowEdit: Boolean(allowEdit),
-                        protectedAt: new Date().toISOString()
-                    };
-                    writeProtectedMeta(meta);
-                    fs.unlinkSync(input);
-                    return res.json({
-                        success: true,
-                        message: "PDF protected and permissions applied successfully.",
-                        file: outputFilename
-                    });
-                } catch (fallbackErr) {
-                    console.error("QPDF Error:", stderr || error.message);
-                    return res.status(500).json({
-                        success: false,
-                        message: "Permission application failure."
-                    });
-                }
-            }
-
-            // Remove the original unprotected file
-            fs.unlink(input, (unlinkErr) => {
-                if (unlinkErr) {
-                    console.error("Failed to delete original file after protection:", unlinkErr);
-                }
-            });
-
-            res.json({
-                success: true,
-                message: "PDF protected and permissions applied successfully.",
-                file: path.basename(output)
-            });
-
+    encryptPdf(input, output, password, ownerPassword, [printPermission, modifyPermission, extractPermission], (error) => {
+        if (error) {
+            return res.status(500).json({ success: false, message: encryptionFailureMessage(error) });
         }
-    );
+
+        // Remove the original unprotected file
+        fs.unlink(input, (unlinkErr) => {
+            if (unlinkErr) {
+                console.error("Failed to delete original file after protection:", unlinkErr);
+            }
+        });
+
+        res.json({
+            success: true,
+            message: "PDF protected and permissions applied successfully.",
+            file: path.basename(output)
+        });
+    });
 
 });
 
@@ -3021,26 +2773,9 @@ app.post("/pdf/change-password", (req, res) => {
         (decryptError) => {
 
             if (decryptError) {
-                // Fallback check
-                const meta = readProtectedMeta();
-                if (meta[filename]) {
-                    if (meta[filename].password !== currentPassword) {
-                        return res.status(400).json({
-                            success: false,
-                            message: "Current password is incorrect."
-                        });
-                    }
-                    meta[filename].password = newPassword;
-                    writeProtectedMeta(meta);
-                    return res.json({
-                        success: true,
-                        message: "Password changed successfully."
-                    });
-                }
-
                 return res.status(400).json({
                     success: false,
-                    message: "Current password is incorrect."
+                    message: "Password was not changed. Check the current password and that qpdf is installed."
                 });
             }
 
@@ -5177,25 +4912,13 @@ app.post("/docx/python/transform", (req, res) => {
     }
 });
 
+// Disabled: running Python sent by a browser gives anyone who can reach the server full control of it.
 app.post("/docx/python/exec", (req, res) => {
-    try {
-        const scriptCode = (req.body && (req.body.script || req.body.code)) || "";
-        if (!scriptCode) {
-            return res.status(400).json({ success: false, message: "Script code required" });
-        }
-        execFile(getPythonExecutable(), [path.join(__dirname, "docx_engine.py"), "exec", scriptCode], (err, stdout, stderr) => {
-            if (err) {
-                return res.status(500).json({ success: false, error: stderr || err.message });
-            }
-            try {
-                res.json(JSON.parse(stdout));
-            } catch (e) {
-                res.json({ success: true, output: stdout });
-            }
-        });
-    } catch (e) {
-        res.status(500).json({ success: false, error: e.message });
-    }
+    res.status(403).json({
+        success: false,
+        error: "Running custom Python is disabled for security.",
+        message: "Running custom Python is disabled for security."
+    });
 });
 
 app.get("/word-editor", (req, res) => {
