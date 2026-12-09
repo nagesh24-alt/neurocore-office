@@ -40,6 +40,11 @@ const pdfValidation = (req, file, cb) => {
     const hasValidExt = allowedExtensions.includes(ext);
     const hasValidMime = allowedMimeTypes.includes(file.mimetype);
 
+    if (file.mimetype === "application/vnd.openxmlformats-officedocument.presentationml.presentation" && ext !== ".pptx") {
+        cb(new Error("PPTX files must use the .pptx extension."), false);
+        return;
+    }
+
     if (hasValidExt || hasValidMime) {
         cb(null, true);
     } else {
